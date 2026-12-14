@@ -1,0 +1,74 @@
+name: Sync Gyro Formula
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable tag to sync; defaults to GitHub Latest
+        type: string
+        required: false
+      smoke_test:
+        description: Test the public Homebrew install on both Mac architectures
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gyro-formula
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: ${{ github.repository == 'wytzeh197/homebrew-tap' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sync the validated release
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$(python3 scripts/sync_formula.py --tag "$REQUESTED_TAG")"
+          git add -- Formula/gyro.rb
+          if git diff --cached --quiet -- Formula/gyro.rb; then
+            echo "Formula already matches $tag."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update Gyro to $tag" -- Formula/gyro.rb
+          git push origin HEAD:refs/heads/main
+
+  smoke:
+    name: Public brew install (${{ matrix.arch }})
+    needs: sync
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke_test }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: Apple Silicon
+            runner: macos-15
+          - arch: Intel
+            runner: macos-15-intel
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: Install and test the public tap
+        run: |
+          set -euo pipefail
+          brew install wytzeh197/tap/gyro
+          gyro --version
+          gyro doctor --json | jq -e '.schema == "gyro.cli.v1"'
+          brew test wytzeh197/tap/gyro
